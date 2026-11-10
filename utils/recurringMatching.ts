@@ -41,37 +41,13 @@ export function cleanBankingTokens(text: string): string[] {
     .filter(token => token.length >= 2 && !BANKING_NOISE_WORDS.has(token));
 }
 
-// Check if two texts have strong financial similarity
+// Check if two texts have exact financial similarity (strict comparison, no loose guesses)
 export function isBankingTextSimilar(statementText: string, recurringDesc: string): boolean {
   if (!statementText || !recurringDesc) return false;
   const normStmt = normalizeBankingText(statementText);
   const normRec = normalizeBankingText(recurringDesc);
 
-  if (normStmt === normRec) return true;
-
-  // Substring match
-  if (normRec.length >= 3 && normStmt.includes(normRec)) return true;
-  if (normStmt.length >= 3 && normRec.includes(normStmt)) return true;
-
-  // Compare cleaned meaningful tokens
-  const stmtTokens = cleanBankingTokens(statementText);
-  const recTokens = cleanBankingTokens(recurringDesc);
-
-  if (recTokens.length === 0 || stmtTokens.length === 0) {
-    return false;
-  }
-
-  // If all significant words of recurring are in the statement
-  const allRecInStmt = recTokens.every(t => stmtTokens.some(st => st.includes(t) || t.includes(st)));
-  if (allRecInStmt) return true;
-
-  // If any high-value keyword matches (length >= 4)
-  const hasStrongTokenMatch = recTokens.some(rt => 
-    rt.length >= 4 && stmtTokens.some(st => st === rt || (st.length >= 4 && (st.includes(rt) || rt.includes(st))))
-  );
-  if (hasStrongTokenMatch) return true;
-
-  return false;
+  return normStmt === normRec;
 }
 
 // Storage helpers
@@ -188,20 +164,10 @@ export function checkIsRecurringPaid(
       return { isPaid: true, isIgnored: true };
     }
 
-    // Find the linked transaction if any
+    // Find the linked transaction if any by explicit ID
     let linkedTx: Transaction | undefined;
     if (confirmedRecord.paidTransactionId) {
       linkedTx = transactions.find(t => t.id === confirmedRecord.paidTransactionId);
-    }
-    if (!linkedTx) {
-      // Find by matching type and description strictly within this occurrence month
-      linkedTx = transactions.find(t => {
-        if (t.isTemplate) return false;
-        if (t.type !== recurring.type) return false;
-        const tDate = parseISO(t.date);
-        if (!isSameMonth(tDate, dueDate) || !isSameYear(tDate, dueDate)) return false;
-        return isBankingTextSimilar(t.description, recurring.description);
-      });
     }
 
     let parsedConfirmedDate: Date = dueDate;
@@ -224,8 +190,7 @@ export function checkIsRecurringPaid(
   }
 
   // 2. Check Direct Link (recurringTransactionId) in transactions
-  // STRICT RULE: Only consider a transaction if it belongs strictly to this occurrence's month/year,
-  // or if its direct link key includes the exact date/month tag of this occurrence.
+  // STRICT RULE: Only consider a transaction if it was explicitly created with this recurring transaction's ID
   const isInterval = recurring.frequencyType === 'DAYS' || (recurring.intervalDays && recurring.intervalDays > 0);
   const maxDayDiff = isInterval ? Math.max(4, Math.floor((recurring.intervalDays || 15) / 2)) : 10;
 
@@ -279,68 +244,7 @@ export function checkIsRecurringPaid(
     };
   }
 
-  // 3. Smart Extrato Auto-Matching (Automatic Identification from Extrato)
-  // MUST strictly belong to the same month and year as dueDate (or close for interval recurring)
-  const matchedTx = transactions.find(t => {
-    if (t.isTemplate) return false;
-    if (t.type !== recurring.type) return false;
-
-    const tDate = parseISO(t.date);
-    const dayDiff = Math.abs((tDate.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
-
-    // Date proximity condition - strictly bounded to the same month/year
-    let dateMatches = false;
-    if (isInterval) {
-      dateMatches = dayDiff <= maxDayDiff;
-    } else {
-      // Monthly recurrence: MUST be in the same calendar month and year!
-      dateMatches = isSameMonth(tDate, dueDate) && isSameYear(tDate, dueDate);
-    }
-
-    if (!dateMatches) return false;
-
-    // A. Description similarity check
-    const textMatches = isBankingTextSimilar(t.description, recurring.description);
-    if (textMatches) {
-      // If recurring amount is zero or not defined, any amount matches
-      if (!recurring.amount || recurring.amount <= 0) return true;
-
-      // Exact amount match
-      if (Math.abs(t.amount - recurring.amount) < 0.05) return true;
-
-      // Variance match for bills that fluctuate in the same month (e.g. electric, water)
-      const amountDiff = Math.abs(t.amount - recurring.amount);
-      const percentDiff = amountDiff / recurring.amount;
-      if (percentDiff <= 0.35 || amountDiff <= 150) {
-        return true;
-      }
-    }
-
-    // B. Category + Exact Amount check (strictly same month and within 5 days)
-    if (t.category && recurring.category && t.category === recurring.category) {
-      if (recurring.amount > 0 && Math.abs(t.amount - recurring.amount) < 0.05 && dayDiff <= 5) {
-        return true;
-      }
-    }
-
-    return false;
-  });
-
-  if (matchedTx) {
-    let confDate = dueDate;
-    try {
-      confDate = parseISO(matchedTx.createdAt ? matchedTx.createdAt.split('T')[0] : matchedTx.date);
-    } catch {
-      confDate = parseISO(matchedTx.date);
-    }
-
-    return {
-      isPaid: true,
-      transaction: matchedTx,
-      confirmedDate: confDate,
-      paidTransactionId: matchedTx.id
-    };
-  }
-
+  // SEM ADIVINHAÇÃO AUTOMÁTICA: Nada é baixado sozinho.
+  // Apenas baixas explicitamente confirmadas pelo usuário ou diretamente vinculadas são consideradas pagas.
   return { isPaid: false };
 }
