@@ -40,8 +40,8 @@ const FilterBar: React.FC<FilterBarProps> = ({ categories, accounts, onFilterCha
     categories: [],
     accounts: [],
     dateRange: {
-      start: startOfMonth(new Date()).toISOString(),
-      end: endOfMonth(new Date()).toISOString()
+      start: `${format(startOfMonth(new Date()), 'yyyy-MM-dd')}T00:00:00`,
+      end: `${format(endOfMonth(new Date()), 'yyyy-MM-dd')}T23:59:59`
     },
     viewMode: 'MONTH',
     currentDate: new Date()
@@ -83,8 +83,8 @@ const FilterBar: React.FC<FilterBarProps> = ({ categories, accounts, onFilterCha
           ...prev,
           currentDate: newDate,
           dateRange: {
-            start: startOfMonth(newDate).toISOString(),
-            end: endOfMonth(newDate).toISOString()
+            start: `${format(startOfMonth(newDate), 'yyyy-MM-dd')}T00:00:00`,
+            end: `${format(endOfMonth(newDate), 'yyyy-MM-dd')}T23:59:59`
           }
         }));
     } else if (filters.viewMode === 'YEAR') {
@@ -96,8 +96,8 @@ const FilterBar: React.FC<FilterBarProps> = ({ categories, accounts, onFilterCha
           ...prev,
           currentDate: newDate,
           dateRange: {
-            start: startOfYear(newDate).toISOString(),
-            end: endOfYear(newDate).toISOString()
+            start: `${format(startOfYear(newDate), 'yyyy-MM-dd')}T00:00:00`,
+            end: `${format(endOfYear(newDate), 'yyyy-MM-dd')}T23:59:59`
           }
         }));
     }

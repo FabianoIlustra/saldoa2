@@ -7,7 +7,9 @@ import { startOfMonth, endOfMonth, startOfWeek, isWithinInterval, parseISO, form
 import { ptBR } from 'date-fns/locale';
 import {
   checkIsRecurringPaid,
+  extractRecurringIdAndDueDate,
   isBankingTextSimilar,
+  parseLocalDate,
   saveConfirmedRecurringOccurrence
 } from '../utils/recurringMatching';
 
@@ -304,7 +306,7 @@ const Dashboard: React.FC<DashboardProps> = ({
 
       if (isInterval) {
         const interval = rt.intervalDays || 15;
-        const start = parseISO(rt.startDate || new Date().toISOString().split('T')[0]);
+        const start = parseLocalDate(rt.startDate || format(new Date(), 'yyyy-MM-dd'));
         const startClean = new Date(start.getFullYear(), start.getMonth(), start.getDate());
         const targetClean = new Date(date.getFullYear(), date.getMonth(), date.getDate());
 
@@ -315,7 +317,7 @@ const Dashboard: React.FC<DashboardProps> = ({
         return diffDays >= 0 && diffDays % interval === 0;
       } else {
         if (rt.startDate) {
-          const start = parseISO(rt.startDate);
+          const start = parseLocalDate(rt.startDate);
           const startYear = start.getFullYear();
           const startMonth = start.getMonth();
           const targetYear = date.getFullYear();
@@ -378,7 +380,7 @@ const Dashboard: React.FC<DashboardProps> = ({
             const isPaidTemplate = allRawTransactions.some(realT => {
               if (realT.isTemplate) return false;
               if (realT.type !== t.type) return false;
-              const rDate = parseISO(realT.date);
+              const rDate = parseLocalDate(realT.date);
               const isSamePeriod = rDate.getFullYear() === targetDate.getFullYear() && rDate.getMonth() === targetDate.getMonth();
               const diffDays = Math.abs((rDate.getTime() - targetDate.getTime()) / (1000 * 60 * 60 * 24));
               if (!isSamePeriod && diffDays > 15) return false;
@@ -463,7 +465,7 @@ const Dashboard: React.FC<DashboardProps> = ({
             const isPaidTemplate = allRawTransactions.some(realT => {
               if (realT.isTemplate) return false;
               if (realT.type !== t.type) return false;
-              const rDate = parseISO(realT.date);
+              const rDate = parseLocalDate(realT.date);
               const isSamePeriod = rDate.getFullYear() === targetDate.getFullYear() && rDate.getMonth() === targetDate.getMonth();
               const diffDays = Math.abs((rDate.getTime() - targetDate.getTime()) / (1000 * 60 * 60 * 24));
               if (!isSamePeriod && diffDays > 15) return false;
@@ -512,17 +514,9 @@ const Dashboard: React.FC<DashboardProps> = ({
     setIsSubmittingBaixa(true);
     try {
       const idRaw = quickBaixaItem.rawRecurring?.id || quickBaixaItem.id.replace('rec-late-', '').replace('rec-', '');
-      const uuidMatch = idRaw.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-      const recId = uuidMatch ? uuidMatch[0] : idRaw.split('-')[0];
+      const { recId } = extractRecurringIdAndDueDate(idRaw);
       const numAmount = parseFloat(quickAmount) || quickBaixaItem.amount;
       const occurrenceDueDateStr = format(quickBaixaItem.date, 'yyyy-MM-dd');
-
-      // Save to confirmed map immediately tied to this specific due date
-      saveConfirmedRecurringOccurrence(recId, quickBaixaItem.date, {
-        confirmedDate: quickDate,
-        amount: numAmount,
-        description: quickBaixaItem.description
-      });
 
       if (onValidateRecurring) {
         const res: any = await onValidateRecurring({
@@ -538,18 +532,18 @@ const Dashboard: React.FC<DashboardProps> = ({
           recurringTransactionId: `${recId}-${occurrenceDueDateStr}`
         });
 
+        // Only mark confirmed in localStorage AFTER transaction is persisted in DB/Extrato
         if (res?.id) {
-          saveConfirmedRecurringOccurrence(recId, quickBaixaItem.date, {
+          saveConfirmedRecurringOccurrence(recId, occurrenceDueDateStr, {
             confirmedDate: quickDate,
             paidTransactionId: res.id,
             amount: numAmount,
             description: quickBaixaItem.description
           });
+          setQuickBaixaItem(null);
+          setRecurringUpdateTick(prev => prev + 1);
         }
       }
-
-      setQuickBaixaItem(null);
-      setRecurringUpdateTick(prev => prev + 1);
     } catch (err) {
       console.error('Erro ao dar baixa:', err);
       alert('Erro ao dar baixa.');

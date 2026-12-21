@@ -6,6 +6,7 @@ import { Trash2, Search, ShoppingCart, Home, Car, Utensils, Heart, Briefcase, Gr
 import { format, isWithinInterval, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import FilterBar, { FilterState } from './FilterBar';
+import { parseLocalDate } from '../utils/recurringMatching';
 
 interface TransactionListProps {
   transactions: Transaction[];
@@ -69,7 +70,7 @@ const TransactionList: React.FC<TransactionListProps> = ({ transactions, users, 
                                (t.type === 'TRANSFER' && t.toAccountId && currentFilters.accounts.includes(t.toAccountId));
         
         // Date Range
-        const tDate = t.date;
+        const tDate = (t.date || '').split('T')[0];
         const start = currentFilters.dateRange.start.split('T')[0];
         const end = currentFilters.dateRange.end.split('T')[0];
         const matchesDate = tDate >= start && tDate <= end;
@@ -203,7 +204,7 @@ const TransactionList: React.FC<TransactionListProps> = ({ transactions, users, 
               ${filteredTransactions.map(t => `
                 <tr>
                   <td class="text-slate">${t.createdAt ? format(parseISO(t.createdAt), 'dd/MM/yyyy HH:mm', { locale: ptBR }) : '-'}</td>
-                  <td class="text-slate">${format(parseISO(t.date), 'dd/MM/yyyy', { locale: ptBR })}</td>
+                  <td class="text-slate">${format(parseLocalDate(t.date), 'dd/MM/yyyy', { locale: ptBR })}</td>
                   <td class="font-bold">${t.description}</td>
                   <td class="text-slate">${t.category}</td>
                   <td class="text-slate">${users.find(u => u.id === t.userId)?.name || 'Desconhecido'}</td>
@@ -417,7 +418,7 @@ const TransactionList: React.FC<TransactionListProps> = ({ transactions, users, 
                                 />
                             </td>
                             <td className="p-4 text-xs font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                                {format(parseISO(t.date), 'dd/MM/yyyy', { locale: ptBR })}
+                                {format(parseLocalDate(t.date), 'dd/MM/yyyy', { locale: ptBR })}
                             </td>
                             <td className="p-4 text-xs font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
                                 {t.description}
@@ -527,7 +528,7 @@ const TransactionList: React.FC<TransactionListProps> = ({ transactions, users, 
                       <div className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: getUserColor(t.userId) }} title={users.find(u => u.id === t.userId)?.name} />
                     </div>
                     <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
-                      {format(parseISO(t.date), 'dd/MM/yy')} • {t.category} • {t.type === 'TRANSFER' ? `${getAccountName(t.accountId)} ➔ ${getAccountName(t.toAccountId || '')}` : getAccountName(t.accountId)}
+                      {format(parseLocalDate(t.date), 'dd/MM/yy')} • {t.category} • {t.type === 'TRANSFER' ? `${getAccountName(t.accountId)} ➔ ${getAccountName(t.toAccountId || '')}` : getAccountName(t.accountId)}
                     </p>
                   </div>
                 </div>
@@ -636,7 +637,7 @@ const TransactionList: React.FC<TransactionListProps> = ({ transactions, users, 
                         {filteredTransactions.map((t) => (
                             <tr key={t.id}>
                                 <td className="p-3 text-xs text-slate-600 dark:text-slate-300">{t.createdAt ? format(parseISO(t.createdAt), 'dd/MM/yyyy HH:mm') : '-'}</td>
-                                <td className="p-3 text-xs text-slate-600 dark:text-slate-300">{format(parseISO(t.date), 'dd/MM/yyyy')}</td>
+                                <td className="p-3 text-xs text-slate-600 dark:text-slate-300">{format(parseLocalDate(t.date), 'dd/MM/yyyy')}</td>
                                 <td className="p-3 text-xs font-bold text-slate-900 dark:text-white">{t.description}</td>
                                 <td className="p-3 text-xs text-slate-600 dark:text-slate-300">{t.category}</td>
                                 <td className="p-3 text-xs text-slate-600 dark:text-slate-300">{users.find(u => u.id === t.userId)?.name || 'Desconhecido'}</td>

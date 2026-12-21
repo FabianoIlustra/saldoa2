@@ -6,6 +6,8 @@ import { ptBR } from 'date-fns/locale';
 import FilterBar, { FilterState } from './FilterBar';
 import {
   checkIsRecurringPaid,
+  extractRecurringIdAndDueDate,
+  parseLocalDate,
   saveConfirmedRecurringOccurrence,
   removeConfirmedRecurringOccurrence
 } from '../utils/recurringMatching';
@@ -13,8 +15,8 @@ import {
 interface ValidationProps {
   recurringTransactions: RecurringTransaction[];
   transactions: Transaction[]; // To check if already paid
-  onValidate: (transaction: Omit<Transaction, 'id' | 'isTemplate'>) => void;
-  onDelete: (id: string) => void;
+  onValidate: (transaction: Omit<Transaction, 'id' | 'isTemplate'>) => Promise<any> | void;
+  onDelete: (id: string) => Promise<any> | void;
   currentDate: Date;
   categories: Category[];
   accounts: Account[];
@@ -70,6 +72,7 @@ const TransactionValidation: React.FC<ValidationProps> = ({
   // Collapsible section for rules management
   const [isRulesOpen, setIsRulesOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     const handleStatusChanged = () => {
@@ -185,7 +188,7 @@ const TransactionValidation: React.FC<ValidationProps> = ({
 
       if (isInterval) {
         const interval = rec.intervalDays || 15;
-        const start = parseISO(rec.startDate || new Date().toISOString().split('T')[0]);
+        const start = parseLocalDate(rec.startDate || format(new Date(), 'yyyy-MM-dd'));
         const startClean = new Date(start.getFullYear(), start.getMonth(), start.getDate());
 
         let curr = new Date(startClean.getTime());
@@ -233,7 +236,7 @@ const TransactionValidation: React.FC<ValidationProps> = ({
       } else {
         // Monthly
         if (rec.startDate) {
-          const start = parseISO(rec.startDate);
+          const start = parseLocalDate(rec.startDate);
           const startYear = start.getFullYear();
           const startMonth = start.getMonth();
           const targetYear = targetDate.getFullYear();
@@ -343,30 +346,22 @@ const TransactionValidation: React.FC<ValidationProps> = ({
   };
 
   const handleConfirm = async () => {
-    if (!selectedItem) return;
+    if (!selectedItem || isSubmitting) return;
     if (!editAccountId) {
       alert('Por favor, selecione uma conta.');
       return;
     }
     
     if (selectedItem.type === 'TRANSFER' && !editToAccountId) {
-        alert('Por favor, selecione a conta de destino.');
-        return;
+      alert('Por favor, selecione a conta de destino.');
+      return;
     }
 
+    setIsSubmitting(true);
     try {
-      const rawId = selectedItem.originalId || selectedItem.id;
-      const uuidMatch = typeof rawId === 'string' ? rawId.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) : null;
-      const recId = uuidMatch ? uuidMatch[0] : (typeof rawId === 'string' && rawId.includes('-') && rawId.length > 20 ? rawId.replace(/-\d{4}-\d{2}-\d{2}$/, '') : rawId);
+      const { recId } = extractRecurringIdAndDueDate(selectedItem.originalId || selectedItem.id);
       const numAmount = parseFloat(editAmount) || selectedItem.amount;
       const occurrenceDueDateStr = format(selectedItem.dueDate, 'yyyy-MM-dd');
-
-      // Save to localStorage immediately so UI updates and stays persistent
-      saveConfirmedRecurringOccurrence(recId, selectedItem.dueDate, {
-        confirmedDate: editDate,
-        amount: numAmount,
-        description: selectedItem.description
-      });
 
       const res: any = await onValidate({
         userId: selectedItem.userId,
@@ -382,65 +377,80 @@ const TransactionValidation: React.FC<ValidationProps> = ({
         recurringTransactionId: `${recId}-${occurrenceDueDateStr}`
       });
 
+      // Only persist local confirmation AFTER the transaction actually exists in the Extrato/DB
       if (res?.id) {
-        saveConfirmedRecurringOccurrence(recId, selectedItem.dueDate, {
+        saveConfirmedRecurringOccurrence(recId, occurrenceDueDateStr, {
           confirmedDate: editDate,
           paidTransactionId: res.id,
           amount: numAmount,
           description: selectedItem.description
         });
+        setSelectedItem(null);
+        setRefreshKey(prev => prev + 1);
       }
-
-      setSelectedItem(null);
-      setRefreshKey(prev => prev + 1);
     } catch (error) {
       console.error('Validation error:', error);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleEstornar = (item: any) => {
+  const handleEstornar = async (item: any) => {
+    if (isSubmitting) return;
     if (confirm(`Deseja estornar este ${item.type === 'INCOME' ? 'recebimento' : 'pagamento'}? O lançamento será removido do extrato.`)) {
-      const rawId = item.originalId || item.id;
-      const uuidMatch = typeof rawId === 'string' ? rawId.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) : null;
-      const recId = uuidMatch ? uuidMatch[0] : (typeof rawId === 'string' && rawId.includes('-') && rawId.length > 20 ? rawId.replace(/-\d{4}-\d{2}-\d{2}$/, '') : rawId);
-      removeConfirmedRecurringOccurrence(recId, item.dueDate, item.paidTransactionId);
-      if (item.paidTransactionId) {
-        onDelete(item.paidTransactionId);
+      setIsSubmitting(true);
+      try {
+        const { recId } = extractRecurringIdAndDueDate(item.originalId || item.id);
+        if (item.paidTransactionId) {
+          await onDelete(item.paidTransactionId);
+        }
+        removeConfirmedRecurringOccurrence(recId, item.dueDate, item.paidTransactionId);
+        setRefreshKey(prev => prev + 1);
+      } catch (error) {
+        console.error('Estornar error:', error);
+      } finally {
+        setIsSubmitting(false);
       }
-      setRefreshKey(prev => prev + 1);
     }
   };
 
   const handleIgnoreMonth = async (item: any) => {
+    if (isSubmitting) return;
     if (confirm('Deseja ignorar este lançamento apenas para este mês? A regra recorrente continuará ativa para os próximos meses.')) {
-        try {
-            const rawId = item.originalId || item.id;
-            const uuidMatch = typeof rawId === 'string' ? rawId.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i) : null;
-            const recId = uuidMatch ? uuidMatch[0] : (typeof rawId === 'string' && rawId.includes('-') && rawId.length > 20 ? rawId.replace(/-\d{4}-\d{2}-\d{2}$/, '') : rawId);
-            const dateStr = format(item.dueDate, 'yyyy-MM-dd');
-            saveConfirmedRecurringOccurrence(recId, item.dueDate, {
-              confirmedDate: dateStr,
-              ignored: true,
-              amount: 0,
-              description: item.description
-            });
+      setIsSubmitting(true);
+      try {
+        const { recId } = extractRecurringIdAndDueDate(item.originalId || item.id);
+        const dateStr = format(item.dueDate, 'yyyy-MM-dd');
+        const accountId = item.accountId || accounts[0]?.id || '';
 
-            await onValidate({
-              userId: item.userId,
-              accountId: accounts[0]?.id || 'default',
-              description: item.description,
-              amount: 0, // Mark as 0 so it counts as "processed" but doesn't affect balances much
-              type: item.type,
-              category: 'Ignorado',
-              date: format(item.dueDate, 'yyyy-MM-dd'),
-              recurrence: 'NONE',
-              isJoint: item.isJoint,
-              recurringTransactionId: `${recId}-${dateStr}`
-            });
-            setRefreshKey(prev => prev + 1);
-        } catch (error) {
-            console.error('Ignore error:', error);
+        const res: any = await onValidate({
+          userId: item.userId,
+          accountId,
+          description: item.description,
+          amount: 0, // Mark as 0 so it counts as "processed" without affecting balances
+          type: item.type,
+          category: 'Ignorado',
+          date: dateStr,
+          recurrence: 'NONE',
+          isJoint: item.isJoint,
+          recurringTransactionId: `${recId}-${dateStr}`
+        });
+
+        if (res?.id) {
+          saveConfirmedRecurringOccurrence(recId, dateStr, {
+            confirmedDate: dateStr,
+            paidTransactionId: res.id,
+            ignored: true,
+            amount: 0,
+            description: item.description
+          });
+          setRefreshKey(prev => prev + 1);
         }
+      } catch (error) {
+        console.error('Ignore error:', error);
+      } finally {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -763,9 +773,9 @@ const TransactionValidation: React.FC<ValidationProps> = ({
                     </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {expectedTransactions.map((item, idx) => (
+                    {expectedTransactions.map((item) => (
                         <tr 
-                            key={idx} 
+                            key={item.id} 
                             className={`group hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors ${item.status === 'paid' ? 'opacity-50 grayscale' : ''}`}
                         >
                             <td className="px-3.5 py-2.5">
@@ -850,8 +860,8 @@ const TransactionValidation: React.FC<ValidationProps> = ({
 
         {/* Mobile View (Cards) */}
         <div className="md:hidden space-y-2 p-2 bg-slate-50 dark:bg-slate-900/50">
-            {expectedTransactions.map((item, idx) => (
-                <div key={idx} className={`bg-white dark:bg-slate-800 p-3 rounded-xl shadow-sm border border-slate-100 dark:border-slate-700 ${item.status === 'paid' ? 'opacity-60' : ''}`}>
+            {expectedTransactions.map((item) => (
+                <div key={item.id} className={`bg-white dark:bg-slate-800 p-3 rounded-xl shadow-sm border border-slate-100 dark:border-slate-700 ${item.status === 'paid' ? 'opacity-60' : ''}`}>
                     <div className="flex justify-between items-start mb-2">
                         <div className="flex flex-col">
                             <span className="font-bold text-slate-900 dark:text-white text-sm mb-0.5 leading-tight">{item.description}</span>
@@ -1231,9 +1241,10 @@ const TransactionValidation: React.FC<ValidationProps> = ({
 
               <button 
                 onClick={handleConfirm}
-                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl font-extrabold uppercase tracking-wider text-[11px] shadow-md shadow-emerald-100 dark:shadow-none transition-all flex items-center justify-center gap-1.5 mt-3"
+                disabled={isSubmitting}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white py-3 rounded-xl font-extrabold uppercase tracking-wider text-[11px] shadow-md shadow-emerald-100 dark:shadow-none transition-all flex items-center justify-center gap-1.5 mt-3"
               >
-                <Check className="w-4 h-4" /> {selectedItem.type === 'INCOME' ? 'Confirmar Recebimento' : selectedItem.type === 'TRANSFER' ? 'Confirmar Transferência' : 'Confirmar Pagamento'}
+                <Check className="w-4 h-4" /> {isSubmitting ? 'Salvando...' : (selectedItem.type === 'INCOME' ? 'Confirmar Recebimento' : selectedItem.type === 'TRANSFER' ? 'Confirmar Transferência' : 'Confirmar Pagamento')}
               </button>
             </div>
           </div>
