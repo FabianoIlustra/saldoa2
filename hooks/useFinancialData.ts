@@ -4,6 +4,13 @@ import { Transaction, Category, Account, Goal, RecurringTransaction, User, Insta
 import { useAuth } from '../contexts/AuthContext';
 import { DEFAULT_CATEGORIES } from '../constants';
 import { recordUserSiteAccess } from '../services/accessTracker';
+import {
+  extractRecurringIdAndDueDate,
+  removeConfirmedByTransactionId,
+  saveConfirmedRecurringOccurrence,
+  toDateKey,
+  updateConfirmedByTransactionId
+} from '../utils/recurringMatching';
 
 const sortCategories = (cats: Category[]): Category[] => {
   return [...cats].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { sensitivity: 'base' }));
@@ -334,7 +341,17 @@ export const useFinancialData = () => {
         })();
 
         mappedTransactions = allTrans.map(t => {
-          const recIdFromLocal = confirmedMap['tx-' + t.id]?.recurringId;
+          const localRec = confirmedMap['tx-' + t.id];
+          const dbRecId = t.recurring_transaction_id;
+          let resolvedRecurringId: string | undefined = undefined;
+          if (localRec?.recurringId && localRec?.dueDate) {
+            resolvedRecurringId = `${localRec.recurringId}-${toDateKey(localRec.dueDate)}`;
+          } else if (dbRecId) {
+            resolvedRecurringId = dbRecId;
+          } else if (localRec?.recurringId) {
+            resolvedRecurringId = localRec.recurringId;
+          }
+
           return {
             id: t.id,
             userId: t.user_id,
@@ -343,12 +360,12 @@ export const useFinancialData = () => {
             amount: Number(t.amount),
             type: t.type as any,
             category: t.category,
-            date: t.date,
+            date: toDateKey(t.date) || t.date,
             createdAt: t.created_at,
             recurrence: t.recurrence as any,
             isJoint: t.is_joint,
             isTemplate: t.is_template,
-            recurringTransactionId: t.recurring_transaction_id || recIdFromLocal || undefined,
+            recurringTransactionId: resolvedRecurringId,
             installmentGroupId: t.installment_group_id,
             installmentNumber: t.installment_number,
             totalInstallments: t.total_installments,
@@ -356,6 +373,8 @@ export const useFinancialData = () => {
           };
         });
         setTransactions(mappedTransactions);
+      } else {
+        setTransactions([]);
       }
 
       // Fetch Accounts
@@ -520,13 +539,40 @@ export const useFinancialData = () => {
       payload.to_account_id = t.toAccountId;
     }
 
+    const { recId: cleanRecId, dueDate: occurrenceDueDate } = extractRecurringIdAndDueDate(t.recurringTransactionId);
+    const cleanPayDate = toDateKey(t.date) || t.date;
+    const finalOccurrenceDueDate = occurrenceDueDate || cleanPayDate;
+
     if (t.installmentGroupId) payload.installment_group_id = t.installmentGroupId;
     if (t.installmentNumber) payload.installment_number = t.installmentNumber;
     if (t.totalInstallments) payload.total_installments = t.totalInstallments;
-    if (t.recurringTransactionId) {
-      const uuidMatch = t.recurringTransactionId.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-      payload.recurring_transaction_id = uuidMatch ? uuidMatch[0] : t.recurringTransactionId;
+    if (cleanRecId) {
+      payload.recurring_transaction_id = cleanRecId;
     }
+
+    const buildNewTrans = (row: any, includeToAccount: boolean): Transaction => ({
+      ...t,
+      id: row.id,
+      userId: row.user_id,
+      accountId: row.account_id || t.accountId,
+      date: toDateKey(row.date || cleanPayDate) || cleanPayDate,
+      isTemplate: row.is_template,
+      createdAt: row.created_at,
+      recurringTransactionId: cleanRecId ? `${cleanRecId}-${finalOccurrenceDueDate}` : (row.recurring_transaction_id || undefined),
+      toAccountId: includeToAccount ? t.toAccountId : undefined
+    });
+
+    const syncLocalRecurringConfirmation = (createdId: string) => {
+      if (!cleanRecId) return;
+      // Preserve the exact occurrence dueDate (NEVER overwrite with payment date!)
+      saveConfirmedRecurringOccurrence(cleanRecId, finalOccurrenceDueDate, {
+        confirmedDate: cleanPayDate,
+        paidTransactionId: createdId,
+        amount: t.amount,
+        description: t.description,
+        ignored: t.category === 'Ignorado' && t.amount === 0
+      });
+    };
 
     const { data, error } = await supabase.from('transactions').insert(payload).select().single();
 
@@ -539,16 +585,7 @@ export const useFinancialData = () => {
         if (fallback.error) throw fallback.error;
         
         if (fallback.data) {
-           const newTrans: Transaction = {
-            ...t,
-            id: fallback.data.id,
-            userId: fallback.data.user_id,
-            accountId: fallback.data.account_id || t.accountId,
-            isTemplate: fallback.data.is_template,
-            createdAt: fallback.data.created_at,
-            recurringTransactionId: t.recurringTransactionId,
-            toAccountId: payload.to_account_id ? t.toAccountId : undefined
-          };
+          const newTrans = buildNewTrans(fallback.data, Boolean(payload.to_account_id));
           setTransactions(prev => [newTrans, ...prev]);
 
           setAccounts(prev => prev.map(acc => {
@@ -562,24 +599,7 @@ export const useFinancialData = () => {
             return acc;
           }));
 
-          if (t.recurringTransactionId) {
-            try {
-              const uuidMatch = t.recurringTransactionId.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-              const cleanRecId = uuidMatch ? uuidMatch[0] : t.recurringTransactionId;
-              const confirmedMap = JSON.parse(localStorage.getItem('finan_ai_confirmed_recurring') || '{}');
-              confirmedMap['tx-' + fallback.data.id] = {
-                recurringId: cleanRecId,
-                confirmedDate: t.date,
-                dueDate: t.date,
-                amount: t.amount,
-                description: t.description,
-                paidTransactionId: fallback.data.id
-              };
-              localStorage.setItem('finan_ai_confirmed_recurring', JSON.stringify(confirmedMap));
-              window.dispatchEvent(new CustomEvent('recurring-status-changed', { detail: { recurringId: cleanRecId, dueDate: t.date } }));
-            } catch (e) {}
-          }
-
+          syncLocalRecurringConfirmation(fallback.data.id);
           return newTrans;
         }
       }
@@ -588,15 +608,7 @@ export const useFinancialData = () => {
     }
 
     if (data) {
-      const newTrans: Transaction = {
-        ...t,
-        id: data.id,
-        userId: data.user_id,
-        accountId: data.account_id || t.accountId,
-        isTemplate: data.is_template,
-        createdAt: data.created_at,
-        recurringTransactionId: t.recurringTransactionId || (data as any).recurring_transaction_id
-      };
+      const newTrans = buildNewTrans(data, true);
       setTransactions(prev => [newTrans, ...prev]);
       
       // Update account balance locally
@@ -611,24 +623,7 @@ export const useFinancialData = () => {
         return acc;
       }));
 
-      if (t.recurringTransactionId) {
-        try {
-          const uuidMatch = t.recurringTransactionId.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-          const cleanRecId = uuidMatch ? uuidMatch[0] : t.recurringTransactionId;
-          const confirmedMap = JSON.parse(localStorage.getItem('finan_ai_confirmed_recurring') || '{}');
-          confirmedMap['tx-' + data.id] = {
-            recurringId: cleanRecId,
-            confirmedDate: t.date,
-            dueDate: t.date,
-            amount: t.amount,
-            description: t.description,
-            paidTransactionId: data.id
-          };
-          localStorage.setItem('finan_ai_confirmed_recurring', JSON.stringify(confirmedMap));
-          window.dispatchEvent(new CustomEvent('recurring-status-changed', { detail: { recurringId: cleanRecId, dueDate: t.date } }));
-        } catch (e) {}
-      }
-
+      syncLocalRecurringConfirmation(data.id);
       return newTrans;
     }
   };
@@ -666,54 +661,60 @@ export const useFinancialData = () => {
       throw error;
     }
     
-    setTransactions(prev => prev.map(tr => tr.id === t.id ? t : tr));
+    const cleanDate = toDateKey(t.date) || t.date;
+    setTransactions(prev => prev.map(tr => tr.id === t.id ? { ...tr, ...t, date: cleanDate, recurringTransactionId: t.recurringTransactionId ?? tr.recurringTransactionId } : tr));
+    updateConfirmedByTransactionId(t.id, { confirmedDate: cleanDate, amount: t.amount });
   };
 
   const deleteTransaction = async (id: string) => {
     const transToDelete = transactions.find(t => t.id === id);
     const { error } = await supabase.from('transactions').delete().eq('id', id);
-    if (!error) {
-      setTransactions(prev => prev.filter(t => t.id !== id));
-      
-      // Update account balance locally
-      if (transToDelete && transToDelete.accountId) {
-        setAccounts(prev => prev.map(acc => {
-          if (acc.id === transToDelete.accountId) {
-            const amount = transToDelete.amount;
-            // If it was an expense or transfer, adding back increases balance. If income, decreases.
-            const balanceDiff = transToDelete.type === 'INCOME' ? -amount : (transToDelete.type === 'EXPENSE' || transToDelete.type === 'TRANSFER' ? amount : 0);
-            return { ...acc, currentBalance: (acc.currentBalance || 0) + balanceDiff };
-          }
-          // Handle transfer destination account
-          if (transToDelete.type === 'TRANSFER' && acc.id === transToDelete.toAccountId) {
-            return { ...acc, currentBalance: (acc.currentBalance || 0) - transToDelete.amount };
-          }
-          return acc;
-        }));
-      }
+    if (error) {
+      throw error;
+    }
+    setTransactions(prev => prev.filter(t => t.id !== id));
+    removeConfirmedByTransactionId(id);
+    
+    // Update account balance locally
+    if (transToDelete && transToDelete.accountId) {
+      setAccounts(prev => prev.map(acc => {
+        if (acc.id === transToDelete.accountId) {
+          const amount = transToDelete.amount;
+          // If it was an expense or transfer, adding back increases balance. If income, decreases.
+          const balanceDiff = transToDelete.type === 'INCOME' ? -amount : (transToDelete.type === 'EXPENSE' || transToDelete.type === 'TRANSFER' ? amount : 0);
+          return { ...acc, currentBalance: (acc.currentBalance || 0) + balanceDiff };
+        }
+        // Handle transfer destination account
+        if (transToDelete.type === 'TRANSFER' && acc.id === transToDelete.toAccountId) {
+          return { ...acc, currentBalance: (acc.currentBalance || 0) - transToDelete.amount };
+        }
+        return acc;
+      }));
     }
   };
 
   const bulkDeleteTransactions = async (ids: string[]) => {
     const transactionsToDelete = transactions.filter(t => ids.includes(t.id));
     const { error } = await supabase.from('transactions').delete().in('id', ids);
-    if (!error) {
-      setTransactions(prev => prev.filter(t => !ids.includes(t.id)));
-      
-      // Update account balances locally
-      setAccounts(prev => prev.map(acc => {
-        let newBalance = acc.currentBalance || 0;
-        transactionsToDelete.forEach(t => {
-          if (t.accountId === acc.id) {
-            newBalance += (t.type === 'INCOME' ? -t.amount : (t.type === 'EXPENSE' ? t.amount : 0));
-          }
-          if (t.type === 'TRANSFER' && t.toAccountId === acc.id) {
-            newBalance -= t.amount;
-          }
-        });
-        return { ...acc, currentBalance: newBalance };
-      }));
+    if (error) {
+      throw error;
     }
+    setTransactions(prev => prev.filter(t => !ids.includes(t.id)));
+    ids.forEach(id => removeConfirmedByTransactionId(id));
+    
+    // Update account balances locally
+    setAccounts(prev => prev.map(acc => {
+      let newBalance = acc.currentBalance || 0;
+      transactionsToDelete.forEach(t => {
+        if (t.accountId === acc.id) {
+          newBalance += (t.type === 'INCOME' ? -t.amount : (t.type === 'EXPENSE' ? t.amount : 0));
+        }
+        if (t.type === 'TRANSFER' && t.toAccountId === acc.id) {
+          newBalance -= t.amount;
+        }
+      });
+      return { ...acc, currentBalance: newBalance };
+    }));
   };
 
   const addAccount = async (a: Omit<Account, 'id' | 'currentBalance'>) => {
