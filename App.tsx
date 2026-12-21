@@ -28,7 +28,7 @@ import { addMonths, format, parseISO } from 'date-fns';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { useFinancialData } from './hooks/useFinancialData';
 import { isLocalModeEnabled } from './services/geminiService';
-import { checkIsRecurringPaid, isBankingTextSimilar } from './utils/recurringMatching';
+import { checkIsRecurringPaid, isBankingTextSimilar, parseLocalDate } from './utils/recurringMatching';
 
 type TabType = 'dashboard' | 'transactions' | 'cashflow' | 'validation' | 'parcelados' | 'goals' | 'ai' | 'settings' | 'scanner' | 'visuals' | 'admin';
 
@@ -230,7 +230,7 @@ const AppContent: React.FC = () => {
 
       if (isInterval) {
         const interval = rt.intervalDays || 15;
-        const start = parseISO(rt.startDate || new Date().toISOString().split('T')[0]);
+        const start = parseLocalDate(rt.startDate || format(new Date(), 'yyyy-MM-dd'));
         const startClean = new Date(start.getFullYear(), start.getMonth(), start.getDate());
         const targetClean = new Date(date.getFullYear(), date.getMonth(), date.getDate());
 
@@ -241,7 +241,7 @@ const AppContent: React.FC = () => {
         return diffDays >= 0 && diffDays % interval === 0;
       } else {
         if (rt.startDate) {
-          const start = parseISO(rt.startDate);
+          const start = parseLocalDate(rt.startDate);
           const startYear = start.getFullYear();
           const startMonth = start.getMonth();
           const targetYear = date.getFullYear();
@@ -306,7 +306,7 @@ const AppContent: React.FC = () => {
             return String(realT.installmentGroupId) === String(t.installmentGroupId) &&
                    Number(realT.installmentNumber) === Number(t.installmentNumber);
           }
-          const realDate = parseISO(realT.date);
+          const realDate = parseLocalDate(realT.date);
           const isSamePeriod = realDate.getMonth() === todayMonth && realDate.getFullYear() === todayYear;
           return isBankingTextSimilar(realT.description, t.description) && isSamePeriod;
         });
@@ -334,7 +334,7 @@ const AppContent: React.FC = () => {
             return String(realT.installmentGroupId) === String(t.installmentGroupId) &&
                    Number(realT.installmentNumber) === Number(t.installmentNumber);
           }
-          const realDate = parseISO(realT.date);
+          const realDate = parseLocalDate(realT.date);
           const isSamePeriod = realDate.getMonth() === tomorrowMonth && realDate.getFullYear() === tomorrowYear;
           return isBankingTextSimilar(realT.description, t.description) && isSamePeriod;
         });
@@ -980,9 +980,15 @@ const AppContent: React.FC = () => {
                   showToast(`Erro: ${error.message || 'Falha ao confirmar'}`);
                 }
               }}
-              onDelete={(id) => {
-                deleteTransaction(id);
-                showToast('Lançamento estornado.');
+              onDelete={async (id) => {
+                try {
+                  await deleteTransaction(id);
+                  showToast('Lançamento estornado.');
+                } catch (error: any) {
+                  console.error('Erro ao estornar:', error);
+                  showToast(`Erro: ${error.message || 'Falha ao estornar'}`);
+                  throw error;
+                }
               }}
               onUpdateRecurring={updateRecurring}
               onDeleteRecurring={deleteRecurring}
